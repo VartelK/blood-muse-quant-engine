@@ -1,0 +1,190 @@
+namespace quant_engine_blood
+
+// Blood spike: momentum ranking + capped weights, ported from the Python
+// engine's strategy/momentum.py. Side repo only -- no account, no network,
+// no orders. Blood is early pre-alpha; its crypto/TLS are unaudited.
+
+@derive(Copy)
+pub struct Scored {
+    pub idx: u64
+    pub score: f64
+    pub vol: f64
+}
+
+pub fn score_and_vol(closes: Vec<f64>) -> Option<Scored> {
+    // 30/90-day vol-normalised trailing return, 30-day realised vol.
+    if closes.len() < 91 {
+        return .None
+    }
+    let n = closes.len()
+    let mean: f64 = 0.0
+    for i in (n - 30)..n {
+        if closes[i] <= 0.0 || closes[i - 1] <= 0.0 {
+            return .None
+        }
+        mean += std.f64.ln(closes[i] / closes[i - 1])
+    }
+    mean = mean / 30.0
+    let variance: f64 = 0.0
+    for i in (n - 30)..n {
+        let r = std.f64.ln(closes[i] / closes[i - 1]) - mean
+        variance += r * r
+    }
+    let vol = std.f64.sqrt(variance / 30.0)
+    if vol <= 0.0 {
+        return .None
+    }
+    let s30 = std.f64.ln(closes[n - 1] / closes[n - 31]) / (vol * std.f64.sqrt(30.0))
+    let s90 = std.f64.ln(closes[n - 1] / closes[n - 91]) / (vol * std.f64.sqrt(90.0))
+    .Some(Scored { idx: 0, score: (s30 + s90) / 2.0, vol: vol })
+}
+
+pub fn target_weights(history: Vec<Vec<f64>>) -> Vec<f64> {
+    // Signed target weights parallel to history; all zero = flat.
+    let count = history.len()
+    let weights: Vec<f64> = []
+    for _i in 0..count {
+        weights.push(0.0)
+    }
+    let scored: Vec<Scored> = []
+    for i in 0..count {
+        let sv = score_and_vol(history[i])
+        if sv is .Some(s) {
+            scored.push(Scored { idx: i, score: s.score, vol: s.vol })
+        }
+    }
+    if scored.len() < 10 {
+        return weights
+    }
+    // Insertion sort by score descending (small universe, no closure capture).
+    for i in 1..scored.len() {
+        let j = i
+        while j > 0 && scored[j].score > scored[j - 1].score {
+            let tmp = scored[j]
+            scored[j] = scored[j - 1]
+            scored[j - 1] = tmp
+            j -= 1
+        }
+    }
+    let k = scored.len() / 5
+    let side_budget: f64 = 0.5
+    let cap: f64 = 0.1
+    // Long top quintile, short bottom quintile, inverse-vol, capped.
+    for side in 0..2 {
+        let budget_left: f64 = side_budget
+        let pool: Vec<u64> = []
+        for t in 0..k {
+            if side == 0 {
+                pool.push(t)
+            } else {
+                pool.push(scored.len() - 1 - t)
+            }
+        }
+        while pool.len() > 0 && budget_left > 0.000000000001 {
+            let total_inv: f64 = 0.0
+            for t in 0..pool.len() {
+                total_inv += 1.0 / scored[pool[t]].vol
+            }
+            let capped_at: i64 = -1
+            for t in 0..pool.len() {
+                if budget_left * (1.0 / scored[pool[t]].vol) / total_inv > cap {
+                    capped_at = t.to_i64()
+                }
+            }
+            if capped_at < 0 {
+                for t in 0..pool.len() {
+                    let w = budget_left * (1.0 / scored[pool[t]].vol) / total_inv
+                    if side == 0 {
+                        weights[scored[pool[t]].idx] = w
+                    } else {
+                        weights[scored[pool[t]].idx] = 0.0 - w
+                    }
+                }
+                budget_left = 0.0
+            } else {
+                let t = capped_at.to_u64()
+                if side == 0 {
+                    weights[scored[pool[t]].idx] = cap
+                } else {
+                    weights[scored[pool[t]].idx] = 0.0 - cap
+                }
+                budget_left -= cap
+                let next_pool: Vec<u64> = []
+                for u in 0..pool.len() {
+                    if u != t {
+                        next_pool.push(pool[u])
+                    }
+                }
+                pool = next_pool
+            }
+        }
+    }
+    weights
+}
+
+pub fn gross(weights: Vec<f64>) -> f64 {
+    let total: f64 = 0.0
+    for i in 0..weights.len() {
+        if weights[i] >= 0.0 {
+            total += weights[i]
+        } else {
+            total -= weights[i]
+        }
+    }
+    total
+}
+
+priv fn synthetic_history(markets: u64, days: u64) -> Vec<Vec<f64>> {
+    let history: Vec<Vec<f64>> = []
+    for m in 0..markets {
+        let drift = (m.to_f64() - 9.5) * 0.0004
+        let series: Vec<f64> = []
+        let price = 100.0
+        for d in 0..days {
+            let wobble = if d % 2 == 0 { 0.002 } else { 0.0 - 0.002 }
+            price = price * std.f64.exp(drift + wobble)
+            series.push(price)
+        }
+        history.push(move series)
+    }
+    history
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let weights = target_weights(synthetic_history(20, 260))
+    let longs: u64 = 0
+    let shorts: u64 = 0
+    for i in 0..weights.len() {
+        if weights[i] > 0.0 {
+            longs += 1
+        }
+        if weights[i] < 0.0 {
+            shorts += 1
+        }
+    }
+    std.sys.Stdio.write_out("blood momentum spike: $longs long, $shorts short, gross ${gross(weights)}\n")?
+}
+
+test "momentum ranks winners long and losers short within caps" {
+    let weights = target_weights(synthetic_history(20, 260))
+    assert weights.len() == 20
+    assert gross(weights) <= 1.000000001
+    assert gross(weights) > 0.5
+    for i in 0..weights.len() {
+        assert weights[i] <= 0.100000001
+        assert weights[i] >= 0.0 - 0.100000001
+    }
+    // Highest drift market (19) long, lowest (0) short.
+    assert weights[19] > 0.0
+    assert weights[0] < 0.0
+}
+
+test "thin universe stays flat" {
+    let weights = target_weights(synthetic_history(5, 260))
+    assert gross(weights) == 0.0
+}
+
+test "short history stays flat" {
+    let weights = target_weights(synthetic_history(20, 60))
+    assert gross(weights) == 0.0
+}
