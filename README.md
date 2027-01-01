@@ -14,7 +14,7 @@ bottom, inverse-vol capped weights, flat below 10 eligible markets.
 
 ## Run
 
-Requires Blood 0.0.27 (pinned; expect breaking changes in later releases)
+Requires Blood 0.0.28 (pinned; expect breaking changes in later releases)
 and Clang 16+.
 
 ```bash
@@ -23,8 +23,10 @@ blood test
 blood run
 ```
 
-Verified 2026-12-29 with Blood 0.0.25 and re-verified 2026-12-30 with
-Blood 0.0.27 (pin upgraded after testing): 3/3 tests pass, `blood check`
+Verified 2026-12-29 with Blood 0.0.25, re-verified 2026-12-30 with
+Blood 0.0.27 and 2027-01-01 with Blood 0.0.28 (pin upgraded after testing
+each time; 0.0.28 still warns its crypto/TLS are unaudited): 3/3 tests
+pass, `blood check`
 and `blood lint` clean, demo prints 4 long / 4 short / gross 0.8, matching
 the Python implementation's counts, gross exposure and per-market cap on
 the same synthetic history.
